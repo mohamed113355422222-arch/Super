@@ -46,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -1074,38 +1075,42 @@ fun TogetherNotificationFeed(
 
             // Notification groups organized by sections (Column, not LazyColumn)
             sections.forEach { section ->
-                if (sections.size > 1 || section.type == FeedSectionType.PINNED || section.type == FeedSectionType.CONVERSATIONS) {
-                    FeedSectionHeader(section = section, theme = shadeTheme)
-                }
-                section.groups.forEach { group ->
-                    if (group.isStacked) {
-                        GroupedNotificationCard(
-                            group = group,
-                            onDismissGroup = {
-                                onDismissGroup(group.notifications.filter { it.isClearable }.map { it.key })
-                            },
-                            onDismiss = onDismiss,
-                            onNotificationClick = onNotificationClick,
-                            onSnooze = onSnooze,
-                            onHideChannel = onHideChannel,
-                            pinnedKeys = pinnedKeys,
-                            onTogglePin = onTogglePin,
-                            compact = compact,
-                            onReply = onReply,
-                        )
-                    } else {
-                        val notification = group.preview
-                        NotificationCard(
-                            notification = notification,
-                            onDismiss = { onDismiss(notification.key) },
-                            onClick = { onNotificationClick(notification) },
-                            onSnooze = { delayMs -> onSnooze(notification.key, delayMs) },
-                            onHideChannel = onHideChannel,
-                            isPinned = notification.key in pinnedKeys,
-                            onTogglePin = { onTogglePin(notification.key) },
-                            compact = compact,
-                            onReply = onReply,
-                        )
+                key(section.type) {
+                    if (sections.size > 1 || section.type == FeedSectionType.PINNED || section.type == FeedSectionType.CONVERSATIONS) {
+                        FeedSectionHeader(section = section, theme = shadeTheme)
+                    }
+                    section.groups.forEach { group ->
+                        key("${group.packageName}::${group.groupKey.orEmpty()}::${section.type.name}") {
+                            if (group.isStacked) {
+                                GroupedNotificationCard(
+                                    group = group,
+                                    onDismissGroup = {
+                                        onDismissGroup(group.notifications.filter { it.isClearable }.map { it.key })
+                                    },
+                                    onDismiss = onDismiss,
+                                    onNotificationClick = onNotificationClick,
+                                    onSnooze = onSnooze,
+                                    onHideChannel = onHideChannel,
+                                    pinnedKeys = pinnedKeys,
+                                    onTogglePin = onTogglePin,
+                                    compact = compact,
+                                    onReply = onReply,
+                                )
+                            } else {
+                                val notification = group.preview
+                                NotificationCard(
+                                    notification = notification,
+                                    onDismiss = { onDismiss(notification.key) },
+                                    onClick = { onNotificationClick(notification) },
+                                    onSnooze = { delayMs -> onSnooze(notification.key, delayMs) },
+                                    onHideChannel = onHideChannel,
+                                    isPinned = notification.key in pinnedKeys,
+                                    onTogglePin = { onTogglePin(notification.key) },
+                                    compact = compact,
+                                    onReply = onReply,
+                                )
+                            }
+                        }
                     }
                 }
             }

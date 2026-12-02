@@ -367,7 +367,7 @@ class ShadeViewModel(
         val clamped = progress.coerceIn(0f, 1.06f)
         _isGestureDragging.value = false
         _isClosing.value = !shouldOpen
-        _gestureProgress.value = clamped
+        _gestureProgress.value = if (shouldOpen) 1f else clamped
         if (shouldOpen) {
             emitTransition(ShadeTransitionEvent.FinishOpen(clamped, progressVelocity))
             updatePositionTicker(_state.value.media)
@@ -379,7 +379,7 @@ class ShadeViewModel(
     fun open(expandQs: Boolean = false) {
         _isClosing.value = false
         _isGestureDragging.value = false
-        _gestureProgress.value = 0f
+        _gestureProgress.value = 1f
         _state.update {
             it.copy(
                 isOpen = true,
@@ -408,9 +408,10 @@ class ShadeViewModel(
     }
 
     fun requestAnimatedClose() {
+        val wasDragging = _isGestureDragging.value
         _isGestureDragging.value = false
         _isClosing.value = true
-        val startP = _gestureProgress.value.takeIf { it > 0.01f } ?: 1f
+        val startP = if (wasDragging) _gestureProgress.value.coerceIn(0f, 1.06f) else 1f
         emitTransition(ShadeTransitionEvent.FinishClose(startP, -2.5f))
     }
 

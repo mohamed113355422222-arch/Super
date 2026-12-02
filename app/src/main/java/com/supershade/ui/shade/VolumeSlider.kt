@@ -10,8 +10,6 @@ import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -34,11 +32,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,7 +47,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -152,7 +151,10 @@ fun VolumeSlider(
         }
     }
 
-    var trackWidthPx by remember { mutableFloatStateOf(1f) }
+    val onSwipeActive by rememberUpdatedState(LocalSwipeToDismissActive.current)
+    DisposableEffect(Unit) {
+        onDispose { onSwipeActive(false) }
+    }
     var hitMinBoundary by remember { mutableStateOf(false) }
     var hitMaxBoundary by remember { mutableStateOf(false) }
 
@@ -269,19 +271,16 @@ fun VolumeSlider(
                         true
                     }
                 }
-                .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
                 .pointerInput(Unit) {
-                    detectTapGestures { offset ->
-                        haptics.sliderTick()
-                        updateValueFromFraction(offset.x / trackWidthPx)
-                    }
-                }
-                .pointerInput(Unit) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { offset ->
+                    handleHorizontalScrub(
+                        onSwipeActive = { onSwipeActive(it) },
+                        onDragStart = { x, w ->
                             isDragging = true
                             haptics.sliderTick()
-                            updateValueFromFraction(offset.x / trackWidthPx)
+                            updateValueFromFraction(x / w)
+                        },
+                        onDragUpdate = { x, w ->
+                            updateValueFromFraction(x / w)
                         },
                         onDragEnd = {
                             isDragging = false
@@ -301,10 +300,6 @@ fun VolumeSlider(
                             hitMinBoundary = false
                             hitMaxBoundary = false
                         },
-                        onHorizontalDrag = { change, _ ->
-                            change.consume()
-                            updateValueFromFraction(change.position.x / trackWidthPx)
-                        }
                     )
                 },
         ) {

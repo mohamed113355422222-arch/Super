@@ -30,7 +30,7 @@ class GestureOverlay(
     private var gestureHelper: TopSwipeGestureHelper? = null
 
     private val captureHeight = run {
-        val extra = (20 * context.resources.displayMetrics.density).toInt()
+        val extra = (6 * context.resources.displayMetrics.density).toInt()
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
             try {
                 val insets = windowManager?.currentWindowMetrics?.windowInsets?.getInsetsIgnoringVisibility(

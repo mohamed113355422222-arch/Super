@@ -81,10 +81,7 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -133,9 +130,9 @@ fun NotificationCard(
     val haptics = LocalSuperHaptics.current ?: remember(context) { com.supershade.haptics.SuperHaptics(context) }
     val shapes = LocalShadeShapeScheme.current
     val shadeTheme = LocalShadeTheme.current
-    var expanded by remember { mutableStateOf(false) }
-    var replyingAction by remember { mutableStateOf<NotificationAction?>(null) }
-    var showSettingsMenu by remember { mutableStateOf(false) }
+    var expanded by remember(notification.key) { mutableStateOf(false) }
+    var replyingAction by remember(notification.key) { mutableStateOf<NotificationAction?>(null) }
+    var showSettingsMenu by remember(notification.key) { mutableStateOf(false) }
 
     // Resolve readable app name from the package
     val appName = remember(notification.packageName) {

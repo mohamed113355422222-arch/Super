@@ -320,7 +320,7 @@ class ShadeWindowManager(
             blurEnableJob?.cancel()
             blurEnableJob = scope.launch {
                 delay(200L)
-                if (gen == transitionGeneration && isVisible && !isInteractiveDragging) {
+                if (gen == transitionGeneration && isVisible && !isInteractiveDragging && !viewModel.isClosing.value) {
                     val cur = viewModel.state.value
                     if (syncWindowLayoutParams(cur.backdropTheme, cur.backdropOpacity, touchable = true, allowBlur = true)) {
                         applyParamsToAttachedView()

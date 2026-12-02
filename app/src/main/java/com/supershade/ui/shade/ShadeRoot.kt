@@ -314,7 +314,7 @@ fun ShadeRoot(
                             if (!viewModel.state.value.isOpen && currP <= 0.001f) {
                                 return@collectLatest
                             }
-                            val startP = if (event.progress > 0.001f) event.progress else currP
+                            val startP = if (currP > 0.001f) currP else event.progress
                             revealAnimatable.snapTo(startP.coerceIn(0f, 1.06f))
                             if (revealAnimatable.value > 0.001f) {
                                 revealAnimatable.animateTo(
@@ -361,13 +361,33 @@ fun ShadeRoot(
 
     val isTogether = state.splitGestureMode.isTogether
     val activePanel = state.activePanel
+    val togetherScrollState = rememberScrollState()
+    val overscrollSlopPx = remember(density) { with(density) { 20.dp.toPx() } }
 
-    val nestedScrollConnection = remember(isTogether, isQsExpanded, activePanel, isEditingTiles, revealDistancePx) {
+    LaunchedEffect(state.isOpen) {
+        if (!state.isOpen) {
+            togetherScrollState.scrollTo(0)
+        }
+    }
+
+    val nestedScrollConnection = remember(
+        isTogether,
+        isQsExpanded,
+        activePanel,
+        isEditingTiles,
+        revealDistancePx,
+        overscrollSlopPx,
+        togetherScrollState,
+    ) {
+        var accumulatedOverscrollPx = 0f
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (isEditingTiles) return Offset.Zero
                 val dy = available.y
                 val curr = currentProgress()
+                if (dy > 0f) {
+                    accumulatedOverscrollPx = 0f
+                }
                 if (curr < 0.999f && dy > 0f) {
                     val maxRecoverPx = (1f - curr) * revealDistancePx
                     val consumedY = dy.coerceAtMost(maxRecoverPx)
@@ -375,8 +395,8 @@ fun ShadeRoot(
                     localDragProgress = (curr + consumedY / revealDistancePx).coerceIn(0f, 1f)
                     return Offset(0f, consumedY)
                 }
-                // Swiping UP in Together mode while Quick Settings is expanded:
-                if (dy < -12f && isTogether && isQsExpanded) {
+                // Collapse expanded Quick Settings only when scrolled to the top of Together mode
+                if (dy < -12f && isTogether && isQsExpanded && togetherScrollState.value == 0) {
                     haptics.sheetDetent()
                     viewModel.setQsExpanded(false)
                     return Offset(0f, dy)
@@ -387,18 +407,30 @@ fun ShadeRoot(
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (isEditingTiles) return Offset.Zero
                 val dy = available.y
-                // Pulled down in Together mode: expand Quick Settings
-                if (dy > 20f && isTogether && !isQsExpanded) {
+                // Pulled down at top in Together mode: expand Quick Settings
+                if (dy > 20f && isTogether && !isQsExpanded && togetherScrollState.value == 0) {
                     haptics.sheetDetent()
                     viewModel.setQsExpanded(true)
                     return Offset(0f, dy)
                 }
-                // Overscrolling upward past list bottom smoothly collapses the shade
+                // Overscrolling upward past list bottom smoothly collapses the shade after a brief deadzone
                 if (source == NestedScrollSource.UserInput && dy < 0f) {
-                    val next = (currentProgress() + dy / revealDistancePx).coerceIn(0f, 1.06f)
-                    isLocalDragging = true
-                    localDragProgress = next
-                    return Offset(0f, dy)
+                    if (!isLocalDragging) {
+                        accumulatedOverscrollPx += -dy
+                        if (accumulatedOverscrollPx < overscrollSlopPx) {
+                            return Offset.Zero
+                        }
+                        val excessDy = -(accumulatedOverscrollPx - overscrollSlopPx)
+                        accumulatedOverscrollPx = 0f
+                        val next = (currentProgress() + excessDy / revealDistancePx).coerceIn(0f, 1.06f)
+                        isLocalDragging = true
+                        localDragProgress = next
+                        return Offset(0f, dy)
+                    } else {
+                        val next = (currentProgress() + dy / revealDistancePx).coerceIn(0f, 1.06f)
+                        localDragProgress = next
+                        return Offset(0f, dy)
+                    }
                 }
                 return Offset.Zero
             }
@@ -408,6 +440,7 @@ fun ShadeRoot(
             }
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                accumulatedOverscrollPx = 0f
                 val progressVelocity = (available.y / revealDistancePx).coerceIn(-12f, 12f)
                 val p = currentProgress()
                 val wasDragging = isLocalDragging
@@ -416,7 +449,7 @@ fun ShadeRoot(
                     revealAnimatable.snapTo(p)
                 }
                 if (wasDragging && (p < 0.999f || progressVelocity < -2.2f)) {
-                    val shouldClose = p < 0.72f || (progressVelocity < -1.25f && p < 0.995f) || progressVelocity < -2.2f
+                    val shouldClose = p < 0.72f || (progressVelocity < -1.25f && p < 0.985f) || progressVelocity < -2.2f
                     if (shouldClose) {
                         haptics.sheetDetent()
                         viewModel.beginClosing()
@@ -816,7 +849,7 @@ fun ShadeRoot(
                                     .weight(1f)
                                     .fillMaxWidth()
                                     .nestedScroll(nestedScrollConnection)
-                                    .verticalScroll(rememberScrollState(), enabled = !isEditingTiles),
+                                    .verticalScroll(togetherScrollState, enabled = !isEditingTiles),
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 if (state.theme == ShadeTheme.Pixel) {
@@ -843,11 +876,23 @@ fun ShadeRoot(
                                                                 change.consume()
                                                                 haptics.sheetDetent()
                                                                 viewModel.setQsExpanded(true)
+                                                                while (true) {
+                                                                    val ev = awaitPointerEvent()
+                                                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                                                    if (!ch.pressed) break
+                                                                    ch.consume()
+                                                                }
                                                                 break
                                                             } else if (totalDy < 0f && isQsExpanded) {
                                                                 change.consume()
                                                                 haptics.sheetDetent()
                                                                 viewModel.setQsExpanded(false)
+                                                                while (true) {
+                                                                    val ev = awaitPointerEvent()
+                                                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                                                    if (!ch.pressed) break
+                                                                    ch.consume()
+                                                                }
                                                                 break
                                                             } else {
                                                                 // Yield to Column.verticalScroll / ShadeRoot collapse
@@ -913,11 +958,23 @@ fun ShadeRoot(
                                                                 change.consume()
                                                                 haptics.sheetDetent()
                                                                 viewModel.setQsExpanded(true)
+                                                                while (true) {
+                                                                    val ev = awaitPointerEvent()
+                                                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                                                    if (!ch.pressed) break
+                                                                    ch.consume()
+                                                                }
                                                                 break
                                                             } else if (totalDy < 0f && isQsExpanded) {
                                                                 change.consume()
                                                                 haptics.sheetDetent()
                                                                 viewModel.setQsExpanded(false)
+                                                                while (true) {
+                                                                    val ev = awaitPointerEvent()
+                                                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                                                    if (!ch.pressed) break
+                                                                    ch.consume()
+                                                                }
                                                                 break
                                                             } else {
                                                                 // Yield to Column.verticalScroll / ShadeRoot collapse
@@ -1180,7 +1237,7 @@ fun ShadeRoot(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .nestedScroll(nestedScrollConnection)
-                                        .verticalScroll(rememberScrollState()),
+                                        .verticalScroll(rememberScrollState(), enabled = !isEditingTiles),
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     if (state.theme == ShadeTheme.Pixel) {
@@ -1392,6 +1449,7 @@ fun ShadeRoot(
                                                 haptics.lightTap()
                                                 if (state.activePanel == ShadePanel.NOTIFICATIONS) {
                                                     viewModel.setActivePanel(ShadePanel.QUICK_SETTINGS)
+                                                    coroutineScope.launch { togetherScrollState.animateScrollTo(0) }
                                                 } else {
                                                     viewModel.setActivePanel(ShadePanel.NOTIFICATIONS)
                                                 }
@@ -1437,6 +1495,7 @@ fun ShadeRoot(
                                     orientation = Orientation.Vertical,
                                     enabled = !isEditingTiles,
                                     onDragStarted = {
+                                        hasHandleFiredHaptic = false
                                         isLocalDragging = true
                                         localDragProgress = currentProgress()
                                     },

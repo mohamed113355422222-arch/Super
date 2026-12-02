@@ -112,16 +112,19 @@ class ShadeGestureInteractionTest {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             assertFalse(vm.isGestureDragging.value)
             assertTrue(vm.state.value.isOpen)
+            assertEquals(1f, vm.gestureProgress.value, 0.001f)
             val openEvent = events.lastOrNull() as? ShadeTransitionEvent.FinishOpen
             assertTrue("Expected FinishOpen event", openEvent != null)
             assertEquals(0.54f, openEvent!!.progress, 0.001f)
             assertEquals(3.1f, openEvent.velocity, 0.001f)
 
-            // 4. Request animated close -> emits FinishClose with isClosing=true, then completeClose resets everything
+            // 4. Request animated close -> emits FinishClose from 1f (not stale 0.54f) with isClosing=true
             vm.requestAnimatedClose()
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             assertTrue(vm.isClosing.value)
-            assertTrue(events.lastOrNull() is ShadeTransitionEvent.FinishClose)
+            val closeEvent = events.lastOrNull() as? ShadeTransitionEvent.FinishClose
+            assertTrue("Expected FinishClose event", closeEvent != null)
+            assertEquals(1f, closeEvent!!.progress, 0.001f)
             assertTrue(vm.latestTransition.value?.event is ShadeTransitionEvent.FinishClose)
             val closeId = vm.latestTransition.value!!.id
 

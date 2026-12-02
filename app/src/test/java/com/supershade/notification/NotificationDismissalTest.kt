@@ -328,4 +328,126 @@ class NotificationDismissalTest {
         assertTrue("Non-clearable notification must not be dismissed", dismissedKeys.isEmpty())
         assertEquals("Swiping non-clearable card must not flip HorizontalPager", 0, activePagerPage)
     }
+
+    @Test
+    fun composeFeed_diagonalVerticalScrollYieldsWithoutDismissingCard() {
+        val dismissedKeys = mutableListOf<String>()
+        val notes = (1..8).map { idx ->
+            ShadeNotification(
+                key = "scroll|$idx",
+                packageName = "com.example.msg$idx",
+                title = "Notification Item $idx",
+                text = "Scroll me vertically without dismissing",
+                subText = null,
+                category = ShadeCategory.All,
+                smallIcon = null,
+                largeIcon = null,
+                isGroupSummary = false,
+                groupKey = null,
+                postTime = System.currentTimeMillis() - idx * 1000L,
+                actions = emptyList(),
+                isClearable = true,
+            )
+        }
+
+        composeRule.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(
+                    LocalShadeTheme provides ShadeTheme.OneUI,
+                    LocalShadeShapeScheme provides ShadeShapeScheme.forTheme(
+                        ShadeTheme.OneUI,
+                        com.supershade.settings.TileShape.SQUIRCLE,
+                    ),
+                ) {
+                    NotificationFeed(
+                        notifications = notes,
+                        onDismiss = { dismissedKeys.add(it) },
+                        onClearAll = {},
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        // Slightly diagonal upward scroll (dx = 45px, dy = -260px): must yield to LazyColumn
+        composeRule.onNodeWithText("Notification Item 2").performTouchInput {
+            val start = center
+            down(start)
+            moveBy(androidx.compose.ui.geometry.Offset(15f, -80f))
+            moveBy(androidx.compose.ui.geometry.Offset(15f, -90f))
+            moveBy(androidx.compose.ui.geometry.Offset(15f, -90f))
+            up()
+        }
+        composeRule.waitForIdle()
+
+        assertTrue("Diagonal-vertical scroll must yield without dismissing card", dismissedKeys.isEmpty())
+    }
+
+    @Test
+    fun composeTogetherFeed_dismissalPreservesFollowingCardIdentity() {
+        val firstNote = ShadeNotification(
+            key = "together|1",
+            packageName = "com.example.one",
+            title = "First Together Alert",
+            text = "Swipe this away",
+            subText = null,
+            category = ShadeCategory.All,
+            smallIcon = null,
+            largeIcon = null,
+            isGroupSummary = false,
+            groupKey = null,
+            postTime = System.currentTimeMillis(),
+            actions = emptyList(),
+            isClearable = true,
+        )
+        val secondNote = ShadeNotification(
+            key = "together|2",
+            packageName = "com.example.two",
+            title = "Second Together Alert",
+            text = "Expanded body stays on second card only",
+            subText = null,
+            category = ShadeCategory.All,
+            smallIcon = null,
+            largeIcon = null,
+            isGroupSummary = false,
+            groupKey = null,
+            postTime = System.currentTimeMillis() - 5000L,
+            actions = emptyList(),
+            isClearable = true,
+        )
+
+        val currentNotes = mutableStateOf(listOf(firstNote, secondNote))
+
+        composeRule.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(
+                    LocalShadeTheme provides ShadeTheme.OneUI,
+                    LocalShadeShapeScheme provides ShadeShapeScheme.forTheme(
+                        ShadeTheme.OneUI,
+                        com.supershade.settings.TileShape.SQUIRCLE,
+                    ),
+                ) {
+                    com.supershade.ui.shade.TogetherNotificationFeed(
+                        notifications = currentNotes.value,
+                        onDismiss = { key ->
+                            currentNotes.value = currentNotes.value.filterNot { it.key == key }
+                        },
+                        onClearAll = { currentNotes.value = emptyList() },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        // Dismiss first notification by horizontal swipe
+        composeRule.onNodeWithText("First Together Alert").performTouchInput {
+            swipeLeft(startX = right - 20f, endX = left + 20f, durationMillis = 250)
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(listOf("together|2"), currentNotes.value.map { it.key })
+        composeRule.onNodeWithText("Second Together Alert").assertExists()
+    }
 }

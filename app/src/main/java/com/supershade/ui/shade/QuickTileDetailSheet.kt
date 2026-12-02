@@ -104,8 +104,6 @@ import androidx.compose.ui.text.font.FontFamily
 import com.supershade.ui.theme.LocalShadeTheme
 import com.supershade.ui.theme.ShadeTheme
 import com.supershade.ui.theme.ChamferedCornerShape
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.pointerInput
 import kotlin.math.roundToInt
 import com.supershade.haptics.LocalSuperHaptics
@@ -1589,27 +1587,25 @@ private fun VolumeStreamRow(
                 )
                 .pointerInput(max, enabled) {
                     if (!enabled || max <= 0) return@pointerInput
-                    awaitEachGesture {
-                        val down = awaitFirstDown()
-                        var currentVol = current
-                        val update = { x: Float ->
-                            val ratio = (x / size.width).coerceIn(0f, 1f)
-                            val targetVol = (ratio * max).roundToInt()
-                            if (targetVol != currentVol) {
-                                haptics.segmentTick()
-                                currentVol = targetVol
-                                onVolumeChange(targetVol)
-                            }
-                        }
-                        update(down.position.x)
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull() ?: break
-                            if (!change.pressed) break
-                            update(change.position.x)
-                            change.consume()
+                    var currentVol = current
+                    val update: (Float, Float) -> Unit = { x, w ->
+                        val ratio = (x / w).coerceIn(0f, 1f)
+                        val targetVol = (ratio * max).roundToInt()
+                        if (targetVol != currentVol) {
+                            haptics.segmentTick()
+                            currentVol = targetVol
+                            onVolumeChange(targetVol)
                         }
                     }
+                    handleHorizontalScrub(
+                        onDragStart = { x, w ->
+                            currentVol = current
+                            update(x, w)
+                        },
+                        onDragUpdate = update,
+                        onDragEnd = {},
+                        onDragCancel = {},
+                    )
                 },
         ) {
             // Active Progress Fill

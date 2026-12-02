@@ -76,6 +76,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -156,7 +157,7 @@ class HeadsUpOverlay(
     private val handler = Handler(Looper.getMainLooper())
     private var currentView: ComposeView? = null
     private var currentLifecycleOwner: HeadsUpLifecycleOwner? = null
-    private var currentDismissToken: Any? = null
+    private var currentDismissRunnable: Runnable? = null
 
     private val params = WindowManager.LayoutParams(
         WindowManager.LayoutParams.MATCH_PARENT,
@@ -254,8 +255,8 @@ class HeadsUpOverlay(
                                     handler.post { dismissCurrent() }
                                 },
                                 onPauseAutoDismiss = {
-                                    currentDismissToken = null
-                                    handler.removeCallbacksAndMessages(null)
+                                    currentDismissRunnable?.let { handler.removeCallbacks(it) }
+                                    currentDismissRunnable = null
                                 },
                             )
                         }
@@ -272,11 +273,13 @@ class HeadsUpOverlay(
                 return@post
             }
 
-            val token = Any()
-            currentDismissToken = token
-            handler.postDelayed({
-                if (currentDismissToken === token) dismissCurrent()
-            }, autoDismissMs)
+            currentDismissRunnable?.let { handler.removeCallbacks(it) }
+            val dismissRunnable = Runnable {
+                currentDismissRunnable = null
+                dismissCurrent()
+            }
+            currentDismissRunnable = dismissRunnable
+            handler.postDelayed(dismissRunnable, autoDismissMs)
         }
     }
 
@@ -350,8 +353,8 @@ class HeadsUpOverlay(
                                     handler.post { dismissCurrent() }
                                 },
                                 onPauseAutoDismiss = {
-                                    currentDismissToken = null
-                                    handler.removeCallbacksAndMessages(null)
+                                    currentDismissRunnable?.let { handler.removeCallbacks(it) }
+                                    currentDismissRunnable = null
                                 },
                             )
                         }
@@ -368,20 +371,26 @@ class HeadsUpOverlay(
                 return@post
             }
 
-            val token = Any()
-            currentDismissToken = token
-            handler.postDelayed({
-                if (currentDismissToken === token) dismissCurrent()
-            }, autoDismissMs)
+            currentDismissRunnable?.let { handler.removeCallbacks(it) }
+            val dismissRunnable = Runnable {
+                currentDismissRunnable = null
+                dismissCurrent()
+            }
+            currentDismissRunnable = dismissRunnable
+            handler.postDelayed(dismissRunnable, autoDismissMs)
         }
     }
 
     fun destroy() {
+        currentDismissRunnable?.let { handler.removeCallbacks(it) }
+        currentDismissRunnable = null
         handler.removeCallbacksAndMessages(null)
         dismissCurrent()
     }
 
     private fun dismissCurrent() {
+        currentDismissRunnable?.let { handler.removeCallbacks(it) }
+        currentDismissRunnable = null
         currentView?.let { view ->
             try {
                 wm.removeView(view)
@@ -454,6 +463,12 @@ class HeadsUpOverlay(
 
         val offsetX = remember { Animatable(0f) }
         val offsetY = remember { Animatable(0f) }
+        var isDraggingCard by remember { mutableStateOf(false) }
+        var dragX by remember { mutableFloatStateOf(0f) }
+        var dragY by remember { mutableFloatStateOf(0f) }
+
+        val effectiveX = if (isDraggingCard) dragX else offsetX.value
+        val effectiveY = if (isDraggingCard) dragY else offsetY.value
 
         val hideThresholdPx = ctx.resources.displayMetrics.density * 36f
         val dismissThresholdPx = ctx.resources.displayMetrics.density * 110f
@@ -492,9 +507,9 @@ class HeadsUpOverlay(
                     .displayCutoutPadding()
                     .statusBarsPadding()
                     .padding(horizontal = 12.dp, vertical = 6.dp)
-                    .offset { IntOffset(offsetX.value.roundToInt(), offsetY.value.roundToInt()) }
+                    .offset { IntOffset(effectiveX.roundToInt(), effectiveY.roundToInt()) }
                     .graphicsLayer {
-                        val maxDelta = max(abs(offsetX.value) / (dismissThresholdPx * 1.5f), abs(offsetY.value) / (hideThresholdPx * 2f))
+                        val maxDelta = max(abs(effectiveX) / (dismissThresholdPx * 1.5f), abs(effectiveY) / (hideThresholdPx * 2f))
                         alpha = (1f - maxDelta).coerceIn(0f, 1f)
                     }
                     .pointerInput(Unit) {
@@ -502,6 +517,8 @@ class HeadsUpOverlay(
                             val down = awaitFirstDown(requireUnconsumed = false)
                             var isLongPressed = false
                             var isDragging = false
+                            var axisLock = 0 // 0 = unlocked, 1 = horizontal dismiss, 2 = upward hide
+                            var handledUp = false
 
                             val longPressJob = scope.launch {
                                 delay(viewConfig.longPressTimeoutMillis)
@@ -513,63 +530,84 @@ class HeadsUpOverlay(
                                 }
                             }
 
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
 
-                                if (!change.pressed) {
-                                    longPressJob.cancel()
-                                    if (!isDragging && !isLongPressed) {
-                                        if (!isSettingsMode && replyingAction == null) {
-                                            haptics.lightTap()
-                                            onTap()
-                                        }
-                                    } else if (isDragging) {
-                                        val dy = offsetY.value
-                                        val dx = offsetX.value
-                                        if (dy < -hideThresholdPx) {
-                                            // Swipe UP to hide
-                                            haptics.sheetDetent()
-                                            scope.launch {
-                                                offsetY.animateTo(-600f, tween(180))
-                                                onHide()
-                                            }
-                                        } else if (abs(dx) >= dismissThresholdPx) {
-                                            // Swipe LEFT/RIGHT to dismiss
-                                            haptics.tileToggleOff()
-                                            scope.launch {
-                                                val targetX = if (dx > 0) 1400f else -1400f
-                                                offsetX.animateTo(targetX, tween(180))
-                                                onDismiss()
-                                            }
-                                        } else {
-                                            // Snap back with fluid spring physics
-                                            scope.launch {
-                                                launch { offsetX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 400f)) }
-                                                launch { offsetY.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 400f)) }
-                                            }
-                                        }
-                                    }
-                                    break
-                                }
-
-                                val curX = change.position.x - down.position.x
-                                val curY = change.position.y - down.position.y
-
-                                if (!isDragging && !isSettingsMode && replyingAction == null) {
-                                    if (abs(curX) > viewConfig.touchSlop || abs(curY) > viewConfig.touchSlop) {
-                                        isDragging = true
+                                    if (!change.pressed) {
+                                        handledUp = true
                                         longPressJob.cancel()
-                                        onPauseAutoDismiss()
+                                        if (!isDragging && !isLongPressed) {
+                                            if (!isSettingsMode && replyingAction == null) {
+                                                haptics.lightTap()
+                                                onTap()
+                                            }
+                                        } else if (isDragging) {
+                                            change.consume()
+                                            val dy = dragY
+                                            val dx = dragX
+                                            dragX = 0f
+                                            dragY = 0f
+                                            isDraggingCard = false
+                                            scope.launch {
+                                                offsetX.snapTo(dx)
+                                                offsetY.snapTo(dy)
+                                                if (axisLock == 2 && dy < -hideThresholdPx) {
+                                                    // Swipe UP to hide
+                                                    haptics.sheetDetent()
+                                                    offsetY.animateTo(-600f, tween(180))
+                                                    onHide()
+                                                } else if (axisLock == 1 && abs(dx) >= dismissThresholdPx) {
+                                                    // Swipe LEFT/RIGHT to dismiss
+                                                    haptics.tileToggleOff()
+                                                    val targetX = if (dx > 0) 1400f else -1400f
+                                                    offsetX.animateTo(targetX, tween(180))
+                                                    onDismiss()
+                                                } else {
+                                                    // Snap back with fluid spring physics
+                                                    launch { offsetX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 400f)) }
+                                                    launch { offsetY.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 400f)) }
+                                                }
+                                            }
+                                        }
+                                        break
+                                    }
+
+                                    val curX = change.position.x - down.position.x
+                                    val curY = change.position.y - down.position.y
+
+                                    if (!isDragging && !isSettingsMode && replyingAction == null) {
+                                        if (abs(curX) > viewConfig.touchSlop || curY < -viewConfig.touchSlop) {
+                                            isDragging = true
+                                            axisLock = if (abs(curX) >= abs(curY)) 1 else 2
+                                            longPressJob.cancel()
+                                            onPauseAutoDismiss()
+                                            dragX = if (axisLock == 1) curX else 0f
+                                            dragY = if (axisLock == 2) curY.coerceAtMost(0f) else 0f
+                                            isDraggingCard = true
+                                            change.consume()
+                                        } else if (curY > viewConfig.touchSlop * 2f) {
+                                            longPressJob.cancel()
+                                        }
+                                    } else if (isDragging && !isSettingsMode && replyingAction == null) {
+                                        change.consume()
+                                        if (axisLock == 1) {
+                                            dragX = curX
+                                        } else {
+                                            dragY = curY.coerceAtMost(0f)
+                                        }
                                     }
                                 }
-
-                                if (isDragging && !isSettingsMode && replyingAction == null) {
-                                    change.consume()
+                            } finally {
+                                longPressJob.cancel()
+                                if (!handledUp && isDragging) {
+                                    isDraggingCard = false
+                                    dragX = 0f
+                                    dragY = 0f
                                     scope.launch {
-                                        // Allow upward dragging (curY <= 0) and horizontal dragging
-                                        offsetY.snapTo(curY.coerceAtMost(0f))
-                                        offsetX.snapTo(curX)
+                                        launch { offsetX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 400f)) }
+                                        launch { offsetY.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 400f)) }
                                     }
                                 }
                             }
@@ -942,7 +980,11 @@ class HeadsUpOverlay(
         var visible by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) { visible = true }
 
+        val viewConfig = LocalViewConfiguration.current
         val offsetY = remember { Animatable(0f) }
+        var isDraggingCard by remember { mutableStateOf(false) }
+        var dragY by remember { mutableFloatStateOf(0f) }
+        val effectiveY = if (isDraggingCard) dragY else offsetY.value
         val hideThresholdPx = ctx.resources.displayMetrics.density * 36f
 
         AnimatedVisibility(
@@ -978,9 +1020,9 @@ class HeadsUpOverlay(
                     .displayCutoutPadding()
                     .statusBarsPadding()
                     .padding(horizontal = 14.dp, vertical = 6.dp)
-                    .offset { IntOffset(0, offsetY.value.roundToInt()) }
+                    .offset { IntOffset(0, effectiveY.roundToInt()) }
                     .graphicsLayer {
-                        val delta = (abs(offsetY.value) / (hideThresholdPx * 2f)).coerceIn(0f, 1f)
+                        val delta = (abs(effectiveY) / (hideThresholdPx * 2f)).coerceIn(0f, 1f)
                         alpha = 1f - delta
                     }
                     .pointerInput(Unit) {
@@ -988,31 +1030,49 @@ class HeadsUpOverlay(
                             val down = awaitFirstDown(requireUnconsumed = false)
                             onPauseAutoDismiss()
                             var isDragging = false
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!change.pressed) {
-                                    if (isDragging) {
-                                        val dy = offsetY.value
-                                        if (dy < -hideThresholdPx) {
-                                            haptics.sheetDetent()
+                            var handledUp = false
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) {
+                                        handledUp = true
+                                        if (isDragging) {
+                                            change.consume()
+                                            val dy = dragY
+                                            dragY = 0f
+                                            isDraggingCard = false
                                             scope.launch {
-                                                offsetY.animateTo(-hideThresholdPx * 3.5f, tween(160))
-                                                onHide()
-                                            }
-                                        } else {
-                                            scope.launch {
-                                                offsetY.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = 800f))
+                                                offsetY.snapTo(dy)
+                                                if (dy < -hideThresholdPx) {
+                                                    haptics.sheetDetent()
+                                                    offsetY.animateTo(-hideThresholdPx * 3.5f, tween(160))
+                                                    onHide()
+                                                } else {
+                                                    offsetY.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = 800f))
+                                                }
                                             }
                                         }
+                                        break
                                     }
-                                    break
+                                    val dy = change.position.y - down.position.y
+                                    if (!isDragging && abs(dy) > viewConfig.touchSlop) {
+                                        isDragging = true
+                                        dragY = dy.coerceAtMost(20f)
+                                        isDraggingCard = true
+                                    }
+                                    if (isDragging) {
+                                        change.consume()
+                                        dragY = dy.coerceAtMost(20f)
+                                    }
                                 }
-                                val dy = change.position.y - down.position.y
-                                if (abs(dy) > 12f) isDragging = true
-                                if (isDragging) {
-                                    change.consume()
-                                    scope.launch { offsetY.snapTo(dy.coerceAtMost(20f)) }
+                            } finally {
+                                if (!handledUp && isDragging) {
+                                    isDraggingCard = false
+                                    dragY = 0f
+                                    scope.launch {
+                                        offsetY.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = 800f))
+                                    }
                                 }
                             }
                         }

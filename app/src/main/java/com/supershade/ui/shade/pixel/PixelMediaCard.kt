@@ -9,10 +9,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -64,6 +64,8 @@ import com.supershade.haptics.LocalSuperHaptics
 import com.supershade.haptics.SuperHaptics
 import com.supershade.ui.theme.getCardBorder
 import com.supershade.ui.shade.AudioOutputChip
+import com.supershade.ui.shade.LocalSwipeToDismissActive
+import com.supershade.ui.shade.handleHorizontalScrub
 import com.supershade.ui.theme.ShadeTheme
 import kotlin.math.sin
 
@@ -382,37 +384,42 @@ fun PixelMediaCard(
             val primaryColor = MaterialTheme.colorScheme.primary
             val unplayedColor = MaterialTheme.colorScheme.surfaceContainerHighest
 
+            val onSwipeActive by rememberUpdatedState(LocalSwipeToDismissActive.current)
+            DisposableEffect(Unit) {
+                onDispose { onSwipeActive(false) }
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .pointerInput(media.duration) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            val w = size.width.toFloat().coerceAtLeast(1f)
-                            isSeeking = true
-                            seekFraction = (down.position.x / w).coerceIn(0f, 1f)
-                            haptics.sliderTick()
-                            var lastStep = (seekFraction * 20).toInt()
-
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!change.pressed) {
-                                    val finalMs = (seekFraction * duration).toLong()
-                                    haptics.sheetDetent()
-                                    onSeek(finalMs)
-                                    isSeeking = false
-                                    break
-                                }
-                                change.consume()
-                                seekFraction = (change.position.x / w).coerceIn(0f, 1f)
+                        var lastStep = -1
+                        handleHorizontalScrub(
+                            onSwipeActive = { onSwipeActive(it) },
+                            onDragStart = { x, w ->
+                                isSeeking = true
+                                seekFraction = (x / w).coerceIn(0f, 1f)
+                                lastStep = (seekFraction * 20).toInt()
+                                haptics.sliderTick()
+                            },
+                            onDragUpdate = { x, w ->
+                                seekFraction = (x / w).coerceIn(0f, 1f)
                                 val step = (seekFraction * 20).toInt()
                                 if (step != lastStep) {
                                     haptics.sliderTick()
                                     lastStep = step
                                 }
-                            }
-                        }
+                            },
+                            onDragEnd = {
+                                val finalMs = (seekFraction * duration).toLong()
+                                haptics.sheetDetent()
+                                onSeek(finalMs)
+                                isSeeking = false
+                            },
+                            onDragCancel = {
+                                isSeeking = false
+                            },
+                        )
                     },
             ) {
                 Canvas(

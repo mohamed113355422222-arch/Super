@@ -4,8 +4,6 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -26,10 +24,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +47,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.animation.core.animateDpAsState
 import com.supershade.haptics.LocalSuperHaptics
 import com.supershade.haptics.SuperHaptics
+import com.supershade.ui.shade.LocalSwipeToDismissActive
+import com.supershade.ui.shade.handleHorizontalScrub
 import com.supershade.ui.theme.M3ExpressiveMotion
 import com.supershade.ui.theme.M3ExpressiveShapes
 import com.supershade.ui.theme.getCardBorder
@@ -69,6 +71,11 @@ fun PixelBrightnessSlider(
 
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(fraction) }
+    val onSwipeActive by rememberUpdatedState(LocalSwipeToDismissActive.current)
+
+    DisposableEffect(Unit) {
+        onDispose { onSwipeActive(false) }
+    }
 
     val currentFraction = if (isDragging) dragFraction else fraction
 
@@ -125,25 +132,23 @@ fun PixelBrightnessSlider(
             }
             .clip(pillShape)
             .pointerInput(Unit) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    isDragging = true
-                    haptics.sliderTick()
-                    val newFrac = (down.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                    dragFraction = newFrac
-                    onBrightnessChange((newFrac * 255).roundToInt())
-
-                    var lastStep = (newFrac * 12).toInt()
-                    var hitMinBoundary = false
-                    var hitMaxBoundary = false
-
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) break
-
-                        change.consume()
-                        val rawFrac = change.position.x / size.width.toFloat()
+                var lastStep = -1
+                var hitMinBoundary = false
+                var hitMaxBoundary = false
+                handleHorizontalScrub(
+                    onSwipeActive = { onSwipeActive(it) },
+                    onDragStart = { x, w ->
+                        isDragging = true
+                        val newFrac = (x / w).coerceIn(0f, 1f)
+                        dragFraction = newFrac
+                        lastStep = (newFrac * 12).toInt()
+                        hitMinBoundary = false
+                        hitMaxBoundary = false
+                        haptics.sliderTick()
+                        onBrightnessChange((newFrac * 255).roundToInt())
+                    },
+                    onDragUpdate = { x, w ->
+                        val rawFrac = x / w
                         val movedFrac = rawFrac.coerceIn(0f, 1f)
                         dragFraction = movedFrac
 
@@ -168,11 +173,19 @@ fun PixelBrightnessSlider(
                         }
 
                         onBrightnessChange((movedFrac * 255).roundToInt())
-                    }
-
-                    isDragging = false
-                    haptics.sliderTick()
-                }
+                    },
+                    onDragEnd = {
+                        isDragging = false
+                        hitMinBoundary = false
+                        hitMaxBoundary = false
+                        haptics.sliderTick()
+                    },
+                    onDragCancel = {
+                        isDragging = false
+                        hitMinBoundary = false
+                        hitMaxBoundary = false
+                    },
+                )
             }
             .semantics {
                 progressBarRangeInfo = ProgressBarRangeInfo(currentFraction, 0f..1f)

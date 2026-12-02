@@ -26,8 +26,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -70,12 +68,14 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -333,39 +333,44 @@ fun OneUi9PillScrubber(
     val effectiveFraction = if (isSeeking) seekFraction else progressFraction
     val displayPosition = if (isSeeking) (seekFraction * duration).toLong() else media.position
 
+    val onSwipeActive by rememberUpdatedState(LocalSwipeToDismissActive.current)
+    DisposableEffect(Unit) {
+        onDispose { onSwipeActive(false) }
+    }
+
     Column(modifier = modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(28.dp)
                 .pointerInput(media.duration) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val w = size.width.toFloat().coerceAtLeast(1f)
-                        isSeeking = true
-                        seekFraction = (down.position.x / w).coerceIn(0f, 1f)
-                        haptics.segmentTick()
-                        var lastStep = (seekFraction * 20).toInt()
-
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) {
-                                val finalMs = (seekFraction * duration).toLong()
-                                haptics.sheetDetent()
-                                onSeek(finalMs)
-                                isSeeking = false
-                                break
-                            }
-                            change.consume()
-                            seekFraction = (change.position.x / w).coerceIn(0f, 1f)
+                    var lastStep = -1
+                    handleHorizontalScrub(
+                        onSwipeActive = { onSwipeActive(it) },
+                        onDragStart = { x, w ->
+                            isSeeking = true
+                            seekFraction = (x / w).coerceIn(0f, 1f)
+                            lastStep = (seekFraction * 20).toInt()
+                            haptics.segmentTick()
+                        },
+                        onDragUpdate = { x, w ->
+                            seekFraction = (x / w).coerceIn(0f, 1f)
                             val step = (seekFraction * 20).toInt()
                             if (step != lastStep) {
                                 haptics.segmentTick()
                                 lastStep = step
                             }
-                        }
-                    }
+                        },
+                        onDragEnd = {
+                            val finalMs = (seekFraction * duration).toLong()
+                            haptics.sheetDetent()
+                            onSeek(finalMs)
+                            isSeeking = false
+                        },
+                        onDragCancel = {
+                            isSeeking = false
+                        },
+                    )
                 },
             contentAlignment = Alignment.Center,
         ) {
@@ -473,39 +478,44 @@ fun OneUi9InlineVolumeSlider(
             )
         }
 
+        val onSwipeActive by rememberUpdatedState(LocalSwipeToDismissActive.current)
+        DisposableEffect(Unit) {
+            onDispose { onSwipeActive(false) }
+        }
+
         Box(
             modifier = Modifier
                 .weight(1f)
                 .height(24.dp)
                 .pointerInput(maxVol) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val w = size.width.toFloat().coerceAtLeast(1f)
-                        isDragging = true
-                        val newVol = ((down.position.x / w).coerceIn(0f, 1f) * maxVol).roundToInt()
-                        currentVol = newVol.toFloat()
-                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newVol, 0)
-                        haptics.segmentTick()
-                        var lastStep = newVol
-
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) {
-                                isDragging = false
-                                haptics.sheetDetent()
-                                break
-                            }
-                            change.consume()
-                            val v = ((change.position.x / w).coerceIn(0f, 1f) * maxVol).roundToInt()
+                    var lastStep = -1
+                    handleHorizontalScrub(
+                        onSwipeActive = { onSwipeActive(it) },
+                        onDragStart = { x, w ->
+                            isDragging = true
+                            val newVol = ((x / w).coerceIn(0f, 1f) * maxVol).roundToInt()
+                            currentVol = newVol.toFloat()
+                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newVol, 0)
+                            lastStep = newVol
+                            haptics.segmentTick()
+                        },
+                        onDragUpdate = { x, w ->
+                            val v = ((x / w).coerceIn(0f, 1f) * maxVol).roundToInt()
                             if (v != lastStep) {
                                 currentVol = v.toFloat()
                                 audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0)
                                 haptics.segmentTick()
                                 lastStep = v
                             }
-                        }
-                    }
+                        },
+                        onDragEnd = {
+                            isDragging = false
+                            haptics.sheetDetent()
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                        },
+                    )
                 },
             contentAlignment = Alignment.Center,
         ) {
@@ -1394,37 +1404,41 @@ fun NothingMediaCard(
 
                 // Nothing Wireframe Scrubber with Red Playhead Dot
                 if (media.duration > 0) {
+                    val onSwipeActive by rememberUpdatedState(LocalSwipeToDismissActive.current)
+                    DisposableEffect(Unit) {
+                        onDispose { onSwipeActive(false) }
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .pointerInput(media.duration) {
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = false)
-                                    val w = size.width.toFloat().coerceAtLeast(1f)
-                                    isSeeking = true
-                                    seekFraction = (down.position.x / w).coerceIn(0f, 1f)
-                                    haptics.lightTap()
-                                    var lastStep = (seekFraction * 20).toInt()
-
-                                    while (true) {
-                                        val event = awaitPointerEvent()
-                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                        if (!change.pressed) {
-                                            val finalMs = (seekFraction * duration).toLong()
-                                            haptics.sheetDetent()
-                                            onSeek(finalMs)
-                                            isSeeking = false
-                                            break
-                                        }
-                                        change.consume()
-                                        seekFraction = (change.position.x / w).coerceIn(0f, 1f)
+                                var lastStep = -1
+                                handleHorizontalScrub(
+                                    onSwipeActive = { onSwipeActive(it) },
+                                    onDragStart = { x, w ->
+                                        isSeeking = true
+                                        seekFraction = (x / w).coerceIn(0f, 1f)
+                                        lastStep = (seekFraction * 20).toInt()
+                                        haptics.lightTap()
+                                    },
+                                    onDragUpdate = { x, w ->
+                                        seekFraction = (x / w).coerceIn(0f, 1f)
                                         val step = (seekFraction * 20).toInt()
                                         if (step != lastStep) {
                                             haptics.lightTap()
                                             lastStep = step
                                         }
-                                    }
-                                }
+                                    },
+                                    onDragEnd = {
+                                        val finalMs = (seekFraction * duration).toLong()
+                                        haptics.sheetDetent()
+                                        onSeek(finalMs)
+                                        isSeeking = false
+                                    },
+                                    onDragCancel = {
+                                        isSeeking = false
+                                    },
+                                )
                             }
                     ) {
                         Box(
@@ -1767,37 +1781,41 @@ fun CyberpunkMediaCard(
 
                 // Cyberpunk Segmented Neon Progress Bar
                 if (media.duration > 0) {
+                    val onSwipeActive by rememberUpdatedState(LocalSwipeToDismissActive.current)
+                    DisposableEffect(Unit) {
+                        onDispose { onSwipeActive(false) }
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .pointerInput(media.duration) {
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = false)
-                                    val w = size.width.toFloat().coerceAtLeast(1f)
-                                    isSeeking = true
-                                    seekFraction = (down.position.x / w).coerceIn(0f, 1f)
-                                    haptics.sliderTick()
-                                    var lastStep = (seekFraction * 20).toInt()
-
-                                    while (true) {
-                                        val event = awaitPointerEvent()
-                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                        if (!change.pressed) {
-                                            val finalMs = (seekFraction * duration).toLong()
-                                            haptics.sheetDetent()
-                                            onSeek(finalMs)
-                                            isSeeking = false
-                                            break
-                                        }
-                                        change.consume()
-                                        seekFraction = (change.position.x / w).coerceIn(0f, 1f)
+                                var lastStep = -1
+                                handleHorizontalScrub(
+                                    onSwipeActive = { onSwipeActive(it) },
+                                    onDragStart = { x, w ->
+                                        isSeeking = true
+                                        seekFraction = (x / w).coerceIn(0f, 1f)
+                                        lastStep = (seekFraction * 20).toInt()
+                                        haptics.sliderTick()
+                                    },
+                                    onDragUpdate = { x, w ->
+                                        seekFraction = (x / w).coerceIn(0f, 1f)
                                         val step = (seekFraction * 20).toInt()
                                         if (step != lastStep) {
                                             haptics.sliderTick()
                                             lastStep = step
                                         }
-                                    }
-                                }
+                                    },
+                                    onDragEnd = {
+                                        val finalMs = (seekFraction * duration).toLong()
+                                        haptics.sheetDetent()
+                                        onSeek(finalMs)
+                                        isSeeking = false
+                                    },
+                                    onDragCancel = {
+                                        isSeeking = false
+                                    },
+                                )
                             }
                     ) {
                         Box(

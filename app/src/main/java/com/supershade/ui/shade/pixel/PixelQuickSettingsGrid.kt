@@ -35,12 +35,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,6 +76,7 @@ import com.supershade.domain.tile.canonicalTileId
 import com.supershade.domain.tile.humanizeTileLabel
 import com.supershade.haptics.LocalSuperHaptics
 import com.supershade.haptics.SuperHaptics
+import com.supershade.ui.shade.LocalSwipeToDismissActive
 import com.supershade.ui.shade.tileIcon
 import com.supershade.ui.theme.getCardBorder
 import kotlinx.coroutines.launch
@@ -374,16 +378,30 @@ private fun DraggablePixelTileGrid(
     val tileRects = remember { mutableMapOf<Int, Rect>() }
     var gridCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
+    val onSwipeActive by rememberUpdatedState(LocalSwipeToDismissActive.current)
+    DisposableEffect(Unit) {
+        onDispose { onSwipeActive(false) }
+    }
+
+    LaunchedEffect(tiles.size) {
+        tileRects.keys.removeAll { it >= tiles.size }
+    }
+
     var dragIndex by remember { mutableIntStateOf(-1) }
     var targetIndex by remember { mutableIntStateOf(-1) }
     var dragX by remember { mutableFloatStateOf(0f) }
     var dragY by remember { mutableFloatStateOf(0f) }
+    var ghostWidthPx by remember { mutableFloatStateOf(0f) }
+    var ghostHeightPx by remember { mutableFloatStateOf(0f) }
+    var grabOffsetX by remember { mutableFloatStateOf(0f) }
+    var grabOffsetY by remember { mutableFloatStateOf(0f) }
 
-    val hapticFeedback = LocalHapticFeedback.current
     val lastTargetRef = remember { mutableIntStateOf(-1) }
 
     val previewTiles: List<TileDefinition> = remember(tiles, dragIndex, targetIndex) {
-        if (dragIndex < 0 || targetIndex < 0 || dragIndex == targetIndex) {
+        if (dragIndex < 0 || targetIndex < 0 || dragIndex == targetIndex ||
+            dragIndex >= tiles.size || targetIndex >= tiles.size
+        ) {
             tiles
         } else {
             val mutable = tiles.toMutableList()
@@ -404,45 +422,70 @@ private fun DraggablePixelTileGrid(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val downPos = down.position
 
-                    val pressedIndex = tileRects.entries.firstOrNull { (_, rect) ->
-                        rect.contains(downPos)
-                    }?.key ?: return@awaitEachGesture
+                    val pressedEntry = tileRects.entries.firstOrNull { (idx, rect) ->
+                        idx in tiles.indices && rect.contains(downPos)
+                    } ?: return@awaitEachGesture
+                    val pressedIndex = pressedEntry.key
+                    val pressedRect = pressedEntry.value
 
-                    var isLongPress = false
-                    var elapsedMs = 0L
+                    val touchSlop = viewConfiguration.touchSlop
                     val longPressMs = viewConfiguration.longPressTimeoutMillis
-
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-
-                        elapsedMs += 16L
-                        if (!change.pressed) break
-
-                        if (!isLongPress && elapsedMs >= longPressMs) {
-                            isLongPress = true
-                            dragIndex = pressedIndex
-                            targetIndex = pressedIndex
-                            dragX = change.position.x
-                            dragY = change.position.y
-                            haptics.tileGrab()
-                            change.consume()
+                    var aborted = false
+                    val timedOut = withTimeoutOrNull(longPressMs) {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                            if (change == null || !change.pressed || change.isConsumed) {
+                                aborted = true
+                                break
+                            }
+                            if ((change.position - downPos).getDistance() > touchSlop) {
+                                aborted = true
+                                break
+                            }
                         }
+                    } == null
 
-                        if (isLongPress) {
+                    if (!timedOut || aborted || pressedIndex !in tiles.indices) {
+                        return@awaitEachGesture
+                    }
+
+                    onSwipeActive(true)
+                    dragIndex = pressedIndex
+                    targetIndex = pressedIndex
+                    lastTargetRef.intValue = pressedIndex
+                    ghostWidthPx = pressedRect.width
+                    ghostHeightPx = pressedRect.height
+                    grabOffsetX = (downPos.x - pressedRect.left).coerceIn(0f, pressedRect.width)
+                    grabOffsetY = (downPos.y - pressedRect.top).coerceIn(0f, pressedRect.height)
+                    dragX = downPos.x
+                    dragY = downPos.y
+                    haptics.tileGrab()
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                change.consume()
+                                break
+                            }
+
                             change.consume()
                             dragX = change.position.x
                             dragY = change.position.y
 
-                            val hovered = tileRects.entries.minByOrNull { (_, rect) ->
-                                val cx = rect.center.x
-                                val cy = rect.center.y
-                                val dx = cx - change.position.x
-                                val dy = cy - change.position.y
-                                dx * dx + dy * dy
-                            }?.key ?: -1
+                            val centerX = dragX - grabOffsetX + ghostWidthPx / 2f
+                            val centerY = dragY - grabOffsetY + ghostHeightPx / 2f
+                            val hovered = tileRects.entries
+                                .filter { it.key in tiles.indices }
+                                .minByOrNull { (_, rect) ->
+                                    val dx = rect.center.x - centerX
+                                    val dy = rect.center.y - centerY
+                                    dx * dx + dy * dy
+                                }?.key ?: -1
 
-                            if (hovered >= 0 && hovered != targetIndex) {
+                            if (hovered in tiles.indices && hovered != targetIndex) {
                                 targetIndex = hovered
                                 if (lastTargetRef.intValue != hovered) {
                                     lastTargetRef.intValue = hovered
@@ -450,16 +493,17 @@ private fun DraggablePixelTileGrid(
                                 }
                             }
                         }
-                    }
 
-                    if (isLongPress) {
                         haptics.tileDrop()
-                        if (dragIndex >= 0 && targetIndex >= 0 && dragIndex != targetIndex) {
+                        if (dragIndex in tiles.indices && targetIndex in tiles.indices && dragIndex != targetIndex) {
                             onMoveTile(dragIndex, targetIndex)
                         }
+                    } finally {
+                        onSwipeActive(false)
+                        dragIndex = -1
+                        targetIndex = -1
+                        lastTargetRef.intValue = -1
                     }
-                    dragIndex = -1
-                    targetIndex = -1
                 }
             },
     ) {
@@ -471,7 +515,7 @@ private fun DraggablePixelTileGrid(
                 ) {
                     rowTiles.forEachIndexed { colIdx, tile ->
                         val globalIndex = rowIdx * 2 + colIdx
-                        val isDragging = dragIndex >= 0 && tiles.getOrNull(dragIndex) == tile
+                        val isDragging = dragIndex >= 0 && tiles.getOrNull(dragIndex)?.id == tile.id
 
                         Box(
                             modifier = Modifier
@@ -510,21 +554,21 @@ private fun DraggablePixelTileGrid(
         }
 
         // Floating ghost tile during drag
-        if (dragIndex >= 0 && dragIndex < previewTiles.size) {
+        if (dragIndex in tiles.indices && ghostWidthPx > 0f && ghostHeightPx > 0f) {
             val ghostTile = tiles.getOrNull(dragIndex)
-            val ghostRect = tileRects[dragIndex]
-            if (ghostTile != null && ghostRect != null) {
-                val ghostW = ghostRect.width
-                val ghostH = ghostRect.height
+            if (ghostTile != null) {
                 Box(
                     modifier = Modifier
                         .offset {
                             IntOffset(
-                                x = (dragX - ghostW / 2).roundToInt(),
-                                y = (dragY - ghostH / 2).roundToInt(),
+                                x = (dragX - grabOffsetX).roundToInt(),
+                                y = (dragY - grabOffsetY).roundToInt(),
                             )
                         }
-                        .size(with(androidx.compose.ui.platform.LocalDensity.current) { ghostW.toDp() }, with(androidx.compose.ui.platform.LocalDensity.current) { ghostH.toDp() })
+                        .size(
+                            with(androidx.compose.ui.platform.LocalDensity.current) { ghostWidthPx.toDp() },
+                            with(androidx.compose.ui.platform.LocalDensity.current) { ghostHeightPx.toDp() },
+                        )
                         .graphicsLayer {
                             scaleX = 1.08f
                             scaleY = 1.08f

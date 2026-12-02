@@ -161,38 +161,46 @@ fun FluidSwipeToDismiss(
                                         val velocity = tracker.calculateVelocity().x
                                         val myGen = ++state.gestureGeneration
                                         state.scope.launch {
-                                            state.offset.snapTo(finalOffset)
-                                            state.isDragging = false
-                                            setSwipeActive(false)
-                                            val dir = sign(finalOffset)
-                                            val flung = abs(velocity) > flingVelocityPx &&
-                                                sign(velocity) == dir &&
-                                                abs(finalOffset) > 6f
-                                            val commit = dir != 0f && allowed(dir) &&
-                                                (abs(finalOffset) > state.thresholdPx || flung)
-                                            if (commit) {
-                                                state.isDismissing = true
-                                                haptics.notificationDismissCommit()
-                                                state.offset.animateTo(
-                                                    dir * state.widthPx * 1.2f,
-                                                    spring(Spring.DampingRatioNoBouncy, 420f),
-                                                    initialVelocity = velocity,
-                                                )
-                                                if (myGen == state.gestureGeneration) {
-                                                    currentOnDismissed(dir > 0f)
+                                            try {
+                                                state.offset.snapTo(finalOffset)
+                                                state.isDragging = false
+                                                setSwipeActive(false)
+                                                val dir = sign(finalOffset)
+                                                val flung = abs(velocity) > flingVelocityPx &&
+                                                    sign(velocity) == dir &&
+                                                    abs(finalOffset) > 6f
+                                                val commit = dir != 0f && allowed(dir) &&
+                                                    (abs(finalOffset) > state.thresholdPx || flung)
+                                                if (commit) {
+                                                    state.isDismissing = true
+                                                    haptics.notificationDismissCommit()
+                                                    state.offset.animateTo(
+                                                        dir * state.widthPx * 1.2f,
+                                                        spring(Spring.DampingRatioNoBouncy, 420f),
+                                                        initialVelocity = velocity,
+                                                    )
+                                                    if (myGen == state.gestureGeneration) {
+                                                        currentOnDismissed(dir > 0f)
+                                                    }
+                                                    delay(180L)
+                                                    // If the item survives (e.g. dismissal rejected), glide back.
+                                                    if (myGen == state.gestureGeneration) {
+                                                        state.isDismissing = false
+                                                        state.offset.animateTo(0f, spring(0.8f, 300f))
+                                                    }
+                                                } else {
+                                                    state.offset.animateTo(
+                                                        0f,
+                                                        spring(0.62f, 450f),
+                                                        initialVelocity = velocity,
+                                                    )
                                                 }
-                                                delay(180L)
-                                                // If the item survives (e.g. dismissal rejected), glide back.
+                                            } finally {
                                                 if (myGen == state.gestureGeneration) {
+                                                    state.isDragging = false
                                                     state.isDismissing = false
-                                                    state.offset.animateTo(0f, spring(0.8f, 300f))
+                                                    setSwipeActive(false)
                                                 }
-                                            } else {
-                                                state.offset.animateTo(
-                                                    0f,
-                                                    spring(0.62f, 450f),
-                                                    initialVelocity = velocity,
-                                                )
                                             }
                                         }
                                     }
@@ -211,11 +219,11 @@ fun FluidSwipeToDismiss(
                                 if (!lockedHorizontal) {
                                     val absDx = abs(totalDx)
                                     val absDy = abs(totalDy)
-                                    if (absDy > touchSlop && absDy > absDx * 1.15f) {
-                                        // Yield clearly vertical gestures immediately to LazyColumn / VerticalScroll.
+                                    if (absDy > touchSlop && absDy >= absDx) {
+                                        // Yield vertical and vertical-diagonal gestures immediately to LazyColumn / VerticalScroll.
                                         break
                                     }
-                                    if (absDx > touchSlop * 0.85f && absDx > absDy * 0.85f) {
+                                    if (absDx > touchSlop && absDx > absDy * 1.3f) {
                                         lockedHorizontal = true
                                         state.gestureGeneration++
                                         state.isDismissing = false

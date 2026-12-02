@@ -62,6 +62,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -123,8 +124,9 @@ fun GroupedNotificationCard(
 ) {
     val shapes = LocalShadeShapeScheme.current
     val shadeTheme = LocalShadeTheme.current
-    var expanded by remember { mutableStateOf(false) }
-    var showSettingsMenu by remember { mutableStateOf(false) }
+    val groupStableKey = "${group.packageName}::${group.groupKey.orEmpty()}"
+    var expanded by remember(groupStableKey) { mutableStateOf(false) }
+    var showSettingsMenu by remember(groupStableKey) { mutableStateOf(false) }
     val context = LocalContext.current
     val haptics = LocalSuperHaptics.current ?: remember(context) { com.supershade.haptics.SuperHaptics(context) }
 
@@ -148,7 +150,7 @@ fun GroupedNotificationCard(
     }
 
     val hasClearable = group.notifications.any { it.isClearable }
-    val swipeState = rememberFluidSwipeState(key = "${group.packageName}::${group.groupKey.orEmpty()}")
+    val swipeState = rememberFluidSwipeState(key = groupStableKey)
 
     FluidSwipeToDismiss(
         state = swipeState,
@@ -763,114 +765,118 @@ fun GroupedNotificationCard(
                         val multiChannel = byChannel.size > 1
 
                         byChannel.forEachIndexed { channelIdx, (channelId, channelNotifs) ->
-                            // ── Channel sub-header (only shown when > 1 channel present) ──────
-                            if (multiChannel) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    val channelLabel = when (shadeTheme) {
-                                        is ShadeTheme.Cyberpunk -> "[CHANNEL // ${channelId.ifBlank { "DEFAULT" }.uppercase()}]"
-                                        is ShadeTheme.Nothing -> channelId.ifBlank { "DEFAULT" }.uppercase()
-                                        else -> channelId.ifBlank { "Default" }.let { id ->
-                                            id.replace(Regex("[_.]"), " ")
-                                              .split(" ")
-                                              .joinToString(" ") { word -> word.replaceFirstChar { it.uppercase() } }
+                            key(channelId) {
+                                // ── Channel sub-header (only shown when > 1 channel present) ──────
+                                if (multiChannel) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        val channelLabel = when (shadeTheme) {
+                                            is ShadeTheme.Cyberpunk -> "[CHANNEL // ${channelId.ifBlank { "DEFAULT" }.uppercase()}]"
+                                            is ShadeTheme.Nothing -> channelId.ifBlank { "DEFAULT" }.uppercase()
+                                            else -> channelId.ifBlank { "Default" }.let { id ->
+                                                id.replace(Regex("[_.]"), " ")
+                                                  .split(" ")
+                                                  .joinToString(" ") { word -> word.replaceFirstChar { it.uppercase() } }
+                                            }
+                                        }
+                                        Text(
+                                            text = channelLabel,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontFamily = if (shadeTheme is ShadeTheme.Cyberpunk) FontFamily.Monospace else FontFamily.Default,
+                                            ),
+                                            color = if (shadeTheme is ShadeTheme.Cyberpunk) Color(0xFF00F0FF) else MaterialTheme.colorScheme.primary.copy(alpha = 0.80f),
+                                        )
+                                        HorizontalDivider(
+                                            modifier = Modifier.weight(1f),
+                                            color = if (shadeTheme is ShadeTheme.Cyberpunk) Color(0xFF00F0FF).copy(alpha = 0.25f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                                            thickness = 0.5.dp,
+                                        )
+                                        // "Manage" chip taps to channel settings
+                                        val manageShape = when (shadeTheme) {
+                                            is ShadeTheme.Cyberpunk -> ChamferedCornerShape(4.dp)
+                                            is ShadeTheme.Nothing -> RoundedCornerShape(6.dp)
+                                            is ShadeTheme.Pixel -> RoundedCornerShape(50)
+                                            else -> RoundedCornerShape(12.dp)
+                                        }
+                                        val manageBorder = when (shadeTheme) {
+                                            is ShadeTheme.Cyberpunk -> BorderStroke(1.dp, Color(0xFF00F0FF).copy(alpha = 0.40f))
+                                            is ShadeTheme.Nothing -> BorderStroke(1.dp, Color.White.copy(alpha = 0.20f))
+                                            else -> null
+                                        }
+                                        val manageBg = when (shadeTheme) {
+                                            is ShadeTheme.Cyberpunk -> Color(0xFF070B16)
+                                            is ShadeTheme.Nothing -> Color(0xFF14171C)
+                                            else -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.60f)
+                                        }
+                                        Surface(
+                                            onClick = {
+                                                if (channelId.isNotBlank()) {
+                                                    try {
+                                                        val intent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                                                            putExtra(Settings.EXTRA_APP_PACKAGE, group.packageName)
+                                                            putExtra(Settings.EXTRA_CHANNEL_ID, channelId)
+                                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                        }
+                                                        context.startActivity(intent)
+                                                    } catch (_: Exception) {}
+                                                }
+                                            },
+                                            shape = manageShape,
+                                            color = manageBg,
+                                            border = manageBorder,
+                                            modifier = Modifier,
+                                        ) {
+                                            Text(
+                                                text = when (shadeTheme) {
+                                                    is ShadeTheme.Cyberpunk -> "// CFG"
+                                                    is ShadeTheme.Nothing -> "MANAGE"
+                                                    else -> "Manage"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontSize = 9.sp,
+                                                    fontFamily = if (shadeTheme is ShadeTheme.Cyberpunk) FontFamily.Monospace else FontFamily.Default,
+                                                    fontWeight = FontWeight.Bold,
+                                                ),
+                                                color = if (shadeTheme is ShadeTheme.Cyberpunk) Color(0xFF00F0FF) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            )
                                         }
                                     }
-                                    Text(
-                                        text = channelLabel,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontFamily = if (shadeTheme is ShadeTheme.Cyberpunk) FontFamily.Monospace else FontFamily.Default,
-                                        ),
-                                        color = if (shadeTheme is ShadeTheme.Cyberpunk) Color(0xFF00F0FF) else MaterialTheme.colorScheme.primary.copy(alpha = 0.80f),
-                                    )
-                                    HorizontalDivider(
-                                        modifier = Modifier.weight(1f),
-                                        color = if (shadeTheme is ShadeTheme.Cyberpunk) Color(0xFF00F0FF).copy(alpha = 0.25f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                                        thickness = 0.5.dp,
-                                    )
-                                    // "Manage" chip taps to channel settings
-                                    val manageShape = when (shadeTheme) {
-                                        is ShadeTheme.Cyberpunk -> ChamferedCornerShape(4.dp)
-                                        is ShadeTheme.Nothing -> RoundedCornerShape(6.dp)
-                                        is ShadeTheme.Pixel -> RoundedCornerShape(50)
-                                        else -> RoundedCornerShape(12.dp)
-                                    }
-                                    val manageBorder = when (shadeTheme) {
-                                        is ShadeTheme.Cyberpunk -> BorderStroke(1.dp, Color(0xFF00F0FF).copy(alpha = 0.40f))
-                                        is ShadeTheme.Nothing -> BorderStroke(1.dp, Color.White.copy(alpha = 0.20f))
-                                        else -> null
-                                    }
-                                    val manageBg = when (shadeTheme) {
-                                        is ShadeTheme.Cyberpunk -> Color(0xFF070B16)
-                                        is ShadeTheme.Nothing -> Color(0xFF14171C)
-                                        else -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.60f)
-                                    }
-                                    Surface(
-                                        onClick = {
-                                            if (channelId.isNotBlank()) {
-                                                try {
-                                                    val intent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
-                                                        putExtra(Settings.EXTRA_APP_PACKAGE, group.packageName)
-                                                        putExtra(Settings.EXTRA_CHANNEL_ID, channelId)
-                                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                    }
-                                                    context.startActivity(intent)
-                                                } catch (_: Exception) {}
-                                            }
-                                        },
-                                        shape = manageShape,
-                                        color = manageBg,
-                                        border = manageBorder,
-                                        modifier = Modifier,
-                                    ) {
-                                        Text(
-                                            text = when (shadeTheme) {
-                                                is ShadeTheme.Cyberpunk -> "// CFG"
-                                                is ShadeTheme.Nothing -> "MANAGE"
-                                                else -> "Manage"
-                                            },
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontSize = 9.sp,
-                                                fontFamily = if (shadeTheme is ShadeTheme.Cyberpunk) FontFamily.Monospace else FontFamily.Default,
-                                                fontWeight = FontWeight.Bold,
-                                            ),
-                                            color = if (shadeTheme is ShadeTheme.Cyberpunk) Color(0xFF00F0FF) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                        )
-                                    }
                                 }
-                            }
 
-                            channelNotifs.forEachIndexed { index, notification ->
-                                NotificationCard(
-                                    notification = notification,
-                                    onDismiss = { onDismiss(notification.key) },
-                                    onClick = { onNotificationClick(notification) },
-                                    onSnooze = { delayMs -> onSnooze(notification.key, delayMs) },
-                                    onHideChannel = onHideChannel,
-                                    isPinned = notification.key in pinnedKeys,
-                                    onTogglePin = { onTogglePin(notification.key) },
-                                    compact = compact,
-                                    onReply = onReply,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = if (compact) 2.dp else 4.dp),
-                                )
-                                val isLast = channelIdx == byChannel.lastIndex && index == channelNotifs.lastIndex
-                                if (!isLast) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(horizontal = 14.dp),
-                                        thickness = if (shadeTheme is ShadeTheme.Pixel) 0.8.dp else 0.5.dp,
-                                        color = if (shadeTheme is ShadeTheme.Pixel) {
-                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                                        } else {
-                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                                        },
-                                    )
+                                channelNotifs.forEachIndexed { index, notification ->
+                                    key(notification.key) {
+                                        NotificationCard(
+                                            notification = notification,
+                                            onDismiss = { onDismiss(notification.key) },
+                                            onClick = { onNotificationClick(notification) },
+                                            onSnooze = { delayMs -> onSnooze(notification.key, delayMs) },
+                                            onHideChannel = onHideChannel,
+                                            isPinned = notification.key in pinnedKeys,
+                                            onTogglePin = { onTogglePin(notification.key) },
+                                            compact = compact,
+                                            onReply = onReply,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = if (compact) 2.dp else 4.dp),
+                                        )
+                                        val isLast = channelIdx == byChannel.lastIndex && index == channelNotifs.lastIndex
+                                        if (!isLast) {
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(horizontal = 14.dp),
+                                                thickness = if (shadeTheme is ShadeTheme.Pixel) 0.8.dp else 0.5.dp,
+                                                color = if (shadeTheme is ShadeTheme.Pixel) {
+                                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                                } else {
+                                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                                },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

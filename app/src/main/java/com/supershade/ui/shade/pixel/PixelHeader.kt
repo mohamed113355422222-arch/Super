@@ -236,7 +236,7 @@ fun PixelHeader(
                             modifier = Modifier.size(13.dp),
                         )
                         Text(
-                            text = "72°",
+                            text = "Weather",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 11.5.sp,

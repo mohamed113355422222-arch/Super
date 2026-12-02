@@ -9,8 +9,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -32,11 +30,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,7 +45,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -67,6 +66,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlin.math.roundToInt
 
 @Composable
@@ -80,16 +82,25 @@ fun BrightnessSlider(
     val haptic = LocalHapticFeedback.current
     val haptics = LocalSuperHaptics.current ?: remember(context) { SuperHaptics(context) }
 
-    // Auto-brightness state: read once from Settings.System, then track locally.
-    var isAuto by remember {
-        mutableStateOf(
-            try {
-                Settings.System.getInt(
-                    context.contentResolver,
-                    Settings.System.SCREEN_BRIGHTNESS_MODE,
-                ) == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
-            } catch (_: Exception) { false }
-        )
+    // Auto-brightness state: read from Settings.System and refresh on ON_RESUME.
+    fun readAutoBrightness(): Boolean = try {
+        Settings.System.getInt(
+            context.contentResolver,
+            Settings.System.SCREEN_BRIGHTNESS_MODE,
+        ) == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+    } catch (_: Exception) { false }
+
+    var isAuto by remember { mutableStateOf(readAutoBrightness()) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isAuto = readAutoBrightness()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     fun toggleAuto() {
@@ -164,7 +175,10 @@ fun BrightnessSlider(
         label = "autoBg",
     )
 
-    var trackWidthPx by remember { mutableFloatStateOf(1f) }
+    val onSwipeActive by rememberUpdatedState(LocalSwipeToDismissActive.current)
+    DisposableEffect(Unit) {
+        onDispose { onSwipeActive(false) }
+    }
     var hitMinBoundary by remember { mutableStateOf(false) }
     var hitMaxBoundary by remember { mutableStateOf(false) }
 
@@ -273,19 +287,16 @@ fun BrightnessSlider(
                         true
                     }
                 }
-                .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
                 .pointerInput(isAuto) {
-                    detectTapGestures { offset ->
-                        haptics.sliderTick()
-                        updateValueFromFraction(offset.x / trackWidthPx)
-                    }
-                }
-                .pointerInput(isAuto) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { offset ->
+                    handleHorizontalScrub(
+                        onSwipeActive = { onSwipeActive(it) },
+                        onDragStart = { x, w ->
                             isDragging = true
                             haptics.sliderTick()
-                            updateValueFromFraction(offset.x / trackWidthPx)
+                            updateValueFromFraction(x / w)
+                        },
+                        onDragUpdate = { x, w ->
+                            updateValueFromFraction(x / w)
                         },
                         onDragEnd = {
                             isDragging = false
@@ -299,10 +310,6 @@ fun BrightnessSlider(
                             hitMinBoundary = false
                             hitMaxBoundary = false
                         },
-                        onHorizontalDrag = { change, _ ->
-                            change.consume()
-                            updateValueFromFraction(change.position.x / trackWidthPx)
-                        }
                     )
                 },
         ) {
@@ -399,29 +406,36 @@ fun BrightnessSlider(
                     if (shadeTheme is ShadeTheme.OneUI) {
                         Box(
                             modifier = Modifier
-                                .size(width = 28.dp, height = 24.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isAuto) Color.White.copy(alpha = 0.90f) else Color.White.copy(alpha = 0.18f))
-                                .border(
-                                    1.dp,
-                                    Color.White.copy(alpha = if (isAuto) 0.9f else 0.35f),
-                                    RoundedCornerShape(10.dp),
-                                )
+                                .size(width = 40.dp, height = 36.dp)
+                                .clip(RoundedCornerShape(12.dp))
                                 .clickable {
                                     haptics.sheetDetent()
                                     toggleAuto()
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                text = "A",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 12.sp,
-                                    letterSpacing = 0.sp,
-                                ),
-                                color = if (isAuto) Color(0xFFF57C00) else Color.White,
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 30.dp, height = 24.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isAuto) Color.White.copy(alpha = 0.90f) else Color.White.copy(alpha = 0.18f))
+                                    .border(
+                                        1.dp,
+                                        Color.White.copy(alpha = if (isAuto) 0.9f else 0.35f),
+                                        RoundedCornerShape(10.dp),
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "A",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 12.sp,
+                                        letterSpacing = 0.sp,
+                                    ),
+                                    color = if (isAuto) Color(0xFFF57C00) else Color.White,
+                                )
+                            }
                         }
                     }
                 }
